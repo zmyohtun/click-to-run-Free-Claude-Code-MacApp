@@ -1,0 +1,81 @@
+#!/bin/bash
+
+# Claude Code Launcher for Mac
+# This script starts the Free Claude Code proxy and launches Claude Code
+
+# Get the directory where this script is located
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+# Go up from MacOS to Contents, then up to app bundle, then to project directory
+PROJECT_DIR="$(dirname "$(dirname "$(dirname "$SCRIPT_DIR")"))")"
+
+# Change to project directory
+cd "$PROJECT_DIR"
+
+# Check API key status
+ENV_FILE="$PROJECT_DIR/.env"
+if [ -f "$ENV_FILE" ]; then
+    API_KEY=$(grep "NVIDIA_NIM_API_KEY" "$ENV_FILE" | cut -d'"' -f2)
+    if [ -z "$API_KEY" ]; then
+        echo "⚠️  Warning: No NVIDIA NIM API key found in .env file"
+        echo "   Run ./update_api_key.sh to add your API key"
+        echo "   Get your key at: https://build.nvidia.com/settings/api-keys"
+        echo ""
+        read -p "Continue anyway? (y/n) " -n 1 -r
+        echo ""
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            echo "❌ Launch cancelled"
+            exit 0
+        fi
+    elif [[ ! "$API_KEY" =~ ^nvapi- ]]; then
+        echo "⚠️  Warning: API key doesn't start with 'nvapi-'"
+        echo "   This might not be a valid NVIDIA NIM API key"
+        echo ""
+    else
+        echo "✅ NVIDIA NIM API key found"
+    fi
+else
+    echo "❌ Error: .env file not found"
+    echo "   Please ensure you're in the correct project directory"
+    exit 1
+fi
+
+# Check if proxy is already running
+if lsof -Pi :8082 -sTCP:LISTEN -t >/dev/null 2>&1 ; then
+    echo "✅ Proxy already running on port 8082"
+else
+    echo "🚀 Starting Free Claude Code proxy..."
+
+    # Start the proxy in background
+    uv run uvicorn server:app --host 0.0.0.0 --port 8082 > /tmp/fcc-proxy.log 2>&1 &
+    PROXY_PID=$!
+
+    # Wait for proxy to start
+    echo "⏳ Waiting for proxy to start..."
+    for i in {1..30}; do
+        if lsof -Pi :8082 -sTCP:LISTEN -t >/dev/null 2>&1 ; then
+            echo "✅ Proxy started successfully (PID: $PROXY_PID)"
+            break
+        fi
+        sleep 1
+    done
+
+    # Check if proxy started successfully
+    if ! lsof -Pi :8082 -sTCP:LISTEN -t >/dev/null 2>&1 ; then
+        echo "❌ Failed to start proxy. Check /tmp/fcc-proxy.log for details."
+        exit 1
+    fi
+fi
+
+# Set environment variables for Claude Code
+export ANTHROPIC_AUTH_TOKEN="freecc"
+export ANTHROPIC_BASE_URL="http://localhost:8082"
+
+# Open a new Terminal window and run Claude Code
+osascript <<EOF
+tell application "Terminal"
+    activate
+    do script "cd '$PROJECT_DIR' && export ANTHROPIC_AUTH_TOKEN='freecc' && export ANTHROPIC_BASE_URL='http://localhost:8082' && echo '🤖 Claude Code with Free Claude Code Proxy' && echo '📍 Proxy: http://localhost:8082' && echo '🔑 Auth: freecc' && echo '🔑 NVIDIA NIM API Key: Configured' && echo '⚠️  Note: NVIDIA NIM keys expire every 30 days' && echo '   Update with: ./update_api_key.sh' && echo '   Check status: ./check_api_key.sh' && echo '' && claude"
+end tell
+EOF
+
+echo "🎉 Claude Code launched!"
